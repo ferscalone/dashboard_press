@@ -11,7 +11,6 @@ import { Toasts } from "./components/Toasts";
 import { LogArchive } from "./components/LogArchive";
 import { ControlsCard } from "./components/ControlsCard";
 import { StatusCard } from "./components/StatusCard";
-import { AngleDial } from "./components/AngleDial";
 import { ForceCard } from "./components/ForceCard";
 import { TargetRangeCard } from "./components/TargetRangeCard";
 import { ForceChart } from "./components/ForceChart";
@@ -138,10 +137,9 @@ export default function App() {
         {/* Ряд 0: канал управления - кто управляет стендом */}
         <LockBar coord={coord} />
 
-        {/* Ряд 1: статус, усилие, угол */}
+        {/* Ряд 1: статус, усилие */}
         <StatusCard telemetry={telemetry} />
         <ForceCard telemetry={telemetry} />
-        <AngleDial telemetry={telemetry} />
 
         {/* Ряд 2: управление, target/range */}
         {/* Ряд 1б: панель калибровки нуля кулачков - только в режиме калибровки */}

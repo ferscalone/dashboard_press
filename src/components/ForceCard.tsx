@@ -14,7 +14,7 @@ export function ForceCard({ telemetry }: Props) {
   const main = formatForce(kg);
 
   return (
-    <section className="card col-4 stretch">
+    <section className="card col-6 stretch">
       <div className="title">
         <h2>Сила сжатия</h2>
       </div>

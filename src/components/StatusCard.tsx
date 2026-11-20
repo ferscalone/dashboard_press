@@ -11,7 +11,7 @@ export function StatusCard({ telemetry }: Props) {
   const ready = telemetry ? telemetry.load_ready === 1 : false;
 
   return (
-    <section className="card col-4 stretch">
+    <section className="card col-6 stretch">
       <div className="title">
         <h2>Статус</h2>
       </div>

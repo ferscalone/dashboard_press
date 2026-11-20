@@ -372,7 +372,10 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
     };
 
     ws.onclose = () => {
-      wsRef.current = null;
+      // Обнулять только СВОЙ сокет: закрытие старого не должно затирать ссылку на
+      // уже созданный новый (иначе следующий connect() его не закроет и живут два
+      // сокета - каждое событие приходит дважды).
+      if (wsRef.current === ws) wsRef.current = null;
       if (openedAt && !gotFrame && Date.now() - openedAt < INSTANT_CLOSE_MS) {
         pushLog(
           "error",
@@ -409,8 +412,12 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
         connectTimeout.current = null;
       }
       if (wsRef.current) {
+        const old = wsRef.current;
+        // Снять обработчики до закрытия: асинхронный onclose старого сокета не
+        // должен запускать переподключение после смены хоста / размонтирования.
+        old.onopen = old.onclose = old.onmessage = old.onerror = null;
         try {
-          wsRef.current.close();
+          old.close();
         } catch {
           // игнорируется
         }
