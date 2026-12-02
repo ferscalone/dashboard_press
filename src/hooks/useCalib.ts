@@ -56,7 +56,7 @@ export function useCalib(host: string, onLog: (text: string, isError?: boolean) 
   const post = useCallback(
     async (fields: Record<string, string>): Promise<{ status: number; body: Record<string, unknown> | null }> => {
       // Тело form-urlencoded: пароль не попадает в URL.
-      const r = await fetch(`${httpBase(host)}/v1/calib`, {
+      const r = await fetch(`${httpBase()}/v1/calib`, {
         method: "POST",
         body: new URLSearchParams(fields),
       });

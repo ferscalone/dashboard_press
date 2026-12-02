@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { clearStoredHost, defaultHost, resolveHost, setStoredHost } from "./config";
+import { INSTALLATION } from "./config";
+import { useStandAccess } from "./hooks/useStandAccess";
 import { useStand, type LogEntry } from "./hooks/useStand";
 import { useTheme } from "./hooks/useTheme";
 import { useCalib } from "./hooks/useCalib";
@@ -19,14 +20,15 @@ import { CalibLoginDialog, CalibrationCard } from "./components/CalibrationCard"
 
 export default function App() {
   const { theme, toggle } = useTheme();
-  const [host, setHost] = useState<string>(() => resolveHost());
+  const host = INSTALLATION;
+  const access = useStandAccess();
   const [archiveOpen, setArchiveOpen] = useState(false);
 
   // Канал управления + серверный журнал. Записи общего журнала (кто что сделал)
   // попадают в экранный журнал через noteRef - useStand создаётся ниже.
   const noteRef = useRef<(kind: LogEntry["kind"], text: string) => void>(() => {});
-  const coord = useCoordinator(host, (kind, text) => noteRef.current(kind, text));
-  const { status, telemetry, history, log, send, sendConfig, note } = useStand(host, coord.observer);
+  const coord = useCoordinator(host, (kind, text) => noteRef.current(kind, text), access.login, access.coordinator);
+  const { status, telemetry, history, log, send, sendConfig, note } = useStand(host);
   noteRef.current = note;
 
   // Истинно, пока карточка target/range держит правки, ещё не применённые к стенду.
@@ -36,23 +38,10 @@ export default function App() {
   // зеркало на уровне App тоже нужно очищать здесь.
   const [configDirty, setConfigDirty] = useState(false);
 
-  const applyHost = useCallback((next: string) => {
-    const h = next.trim();
-    if (!h) return;
-    setStoredHost(h);
-    setHost(h);
-    setConfigDirty(false);
-  }, []);
-
-  const resetHost = useCallback(() => {
-    clearStoredHost();
-    setHost(defaultHost());
-    setConfigDirty(false);
-  }, []);
-
   // Связь этой панели со стендом - в серверный журнал (диагностика «у кого не
   // подключалось»).
-  const { reportConn, reportCmd, reportConfig, gate } = coord;
+  const { reportConn, reportCmd, reportConfig } = coord;
+  const gate = access.canWrite ? coord.gate : { ...coord.gate, allowed: false, reason: "Нет разрешения на управление" };
   const wasConnected = useRef(false);
   useEffect(() => {
     const connected = status === "connected";
@@ -66,16 +55,17 @@ export default function App() {
   // действие пишется в серверный журнал и продлевает владение.
   const guardedSend = useCallback(
     (cmd: Command) => {
-      if (!gate.allowed) return;
+      if (!gate.allowed || !access.canCommand(cmd)) return;
+      if (cmd !== "stop" && !window.confirm("Отправить команду «" + cmd + "»?")) return;
       send(cmd);
       reportCmd(`команда ${cmd.toUpperCase()}`);
     },
-    [gate.allowed, send, reportCmd],
+    [gate.allowed, access.canCommand, send, reportCmd],
   );
 
   const guardedConfig = useCallback(
     async (target: number, min: number, max: number) => {
-      if (!gate.allowed) return null;
+      if (!gate.allowed || !access.has("parameters") || !window.confirm("Применить параметры стенда?")) return null;
       const res = await sendConfig(target, min, max);
       reportConfig(
         !!res?.applied,
@@ -85,7 +75,7 @@ export default function App() {
       );
       return res;
     },
-    [gate.allowed, sendConfig, reportConfig],
+    [gate.allowed, access.has, sendConfig, reportConfig],
   );
 
   const state = telemetry?.state ?? null;
@@ -98,15 +88,15 @@ export default function App() {
   const [loginOpen, setLoginOpen] = useState(false);
   // Окно входа не переживает потерю права управления.
   useEffect(() => {
-    if (!gate.allowed) setLoginOpen(false);
-  }, [gate.allowed]);
+    if (!gate.allowed || !access.has("configuration")) setLoginOpen(false);
+  }, [gate.allowed, access.has]);
   const onLoginSuccess = useCallback(
     (user: string) => {
       setLoginOpen(false);
       reportCmd(`калибровка: вход (${user})`);
       // Из покоя или аварии - сразу войти в режим; если стенд уже в CALIBRATE
       // (например, после перезагрузки страницы), сессия просто подхватывает его.
-      if (state === "IDLE" || state === "ERROR") {
+      if ((state === "IDLE" || state === "ERROR") && window.confirm("Войти в режим калибровки стенда?")) {
         void calib.act("enter");
       }
     },
@@ -125,17 +115,14 @@ export default function App() {
   return (
     <div className="app">
       <Header
-        host={host}
         status={status}
         theme={theme}
-        onApplyHost={applyHost}
-        onResetHost={resetHost}
         onToggleTheme={toggle}
       />
 
       <div className="grid">
         {/* Ряд 0: канал управления - кто управляет стендом */}
-        <LockBar coord={coord} />
+        {access.canWrite && <LockBar coord={coord} />}
 
         {/* Ряд 1: статус, усилие */}
         <StatusCard telemetry={telemetry} />
@@ -147,8 +134,8 @@ export default function App() {
           <CalibrationCard
             telemetry={telemetry}
             calib={calib}
-            gate={gate}
-            onOpenLogin={() => setLoginOpen(true)}
+            gate={access.has("configuration") ? gate : { ...gate, allowed: false, reason: "Нет разрешения на калибровку" }}
+            onOpenLogin={() => access.has("configuration") && setLoginOpen(true)}
             onStop={() => guardedSend("stop")}
             onReport={reportCmd}
           />
@@ -160,7 +147,7 @@ export default function App() {
           telemetry={telemetry}
           configDirty={configDirty}
           gate={gate}
-          onCalibrate={() => setLoginOpen(true)}
+          onCalibrate={() => access.has("configuration") && setLoginOpen(true)}
         />
         {/* key={host}: перемонтирование при смене стенда, чтобы карточка конфигурации
             заново взяла начальные значения из телеметрии нового стенда, а не держала

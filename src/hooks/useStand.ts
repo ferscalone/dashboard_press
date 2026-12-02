@@ -283,7 +283,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
     }
     manualClose.current = false;
 
-    const url = wsUrl(host);
+    const url = wsUrl();
     const attempt = ++attemptRef.current;
     setStatus("reconnecting");
 
@@ -429,18 +429,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
 
   const send = useCallback(
     (cmd: Command) => {
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(cmd);
-        pushLog("cmd", `→ отправлено "${cmd}"`);
-        return;
-      }
-      // WS недоступен - откат на REST по мере возможности, чтобы кнопки всё равно
-      // что-то делали, пока стенд достижим по HTTP, даже если сокет нестабилен.
-      // Причина отказа самого стенда (400 unknown / 503 очередь переполнена)
-      // выводится, чтобы отклонённая команда объясняла себя, а не молча бездействовала.
-      pushLog("cmd", `WS закрыт, пробую REST: ${cmd}`);
-      fetch(`${httpBase(host)}/v1/command?cmd=${cmd}`, { method: "POST" })
+      fetch(`${httpBase()}/v1/command?cmd=${cmd}`, { method: "POST" })
         .then(async (r) => {
           let detail = "";
           try {
@@ -461,7 +450,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
     async (target: number, min: number, max: number): Promise<ConfigApplyResponse | null> => {
       try {
         const r = await fetch(
-          `${httpBase(host)}/v1/config?target=${target}&min=${min}&max=${max}`,
+          `${httpBase()}/v1/config?target=${target}&min=${min}&max=${max}`,
           { method: "POST" },
         );
         let body: ConfigApplyResponse | null = null;

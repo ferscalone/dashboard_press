@@ -54,6 +54,7 @@ export function CalibrationCard({ telemetry, calib, gate, onOpenLogin, onStop, o
   const dirLabel = (d: CalibDir) => (d === "plus" ? "+" : "−");
 
   const run = async (dir: CalibDir) => {
+    if (!window.confirm("Начать вращение для калибровки?")) return;
     const r = await calib.act("run", { dir });
     if (r.ok) {
       setRunDir(dir);

@@ -9,10 +9,8 @@ services:
 
     restart: unless-stopped
 
-    ports:
-      - "5173:80"
-
     environment:
+      TMVOS_UPSTREAM_TOKEN: "${TMVOS_UPSTREAM_TOKEN:?set TMVOS_UPSTREAM_TOKEN}"
       # Часовой пояс для времени в журналах и границ суток.
       LOG_TZ: "Europe/Moscow"
       # Канал управления освобождается сам, если владелец ничего не делает столько секунд.
