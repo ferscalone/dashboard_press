@@ -45,7 +45,7 @@ export interface UseStand {
   /** Скользящая история усилия для графика (от старых к новым). */
   history: ForcePoint[];
   log: LogEntry[];
-  /** Отправить текстовый кадр команды по WS (при закрытом сокете - откат на REST). */
+  /** Отправить команду через REST шлюза. */
   send: (cmd: Command) => void;
   /** POST обновлённых target/min/max на стенд; возвращает разобранный ответ. */
   sendConfig: (target: number, min: number, max: number) => Promise<ConfigApplyResponse | null>;
@@ -57,17 +57,11 @@ export interface UseStand {
 
 const RECONNECT_MIN = 1000;
 const RECONNECT_MAX = 15000;
-// Попытка подключения, которая за этот бюджет не открывается и не закрывается,
-// считается неудачной и разрывается, чтобы не висеть на ~40-секундном TCP-таймауте
-// браузера (что выглядит для оператора как застывшая строка "Подключение…").
-const CONNECT_TIMEOUT = 6000;
+// Ограничиваем ожидание открытия сокета и паузы между кадрами телеметрии.
+const CONNECTION_TIMEOUT = 6000;
 // Скользящее окно графика. При ~5 Гц 600 точек ≈ 2 минуты истории.
 const HISTORY_MAX = 600;
 const LOG_MAX = 300;
-// Если стенд закрыл сокет быстрее этого после открытия и не прислал ни одного
-// кадра - почти наверняка сработал лимит клиентов прошивки (NET_MAX_WS_CLIENTS):
-// прошивка принимает подключение и тут же его закрывает.
-const INSTANT_CLOSE_MS = 2000;
 
 /**
  * Владеет WebSocket-соединением со стендом и предоставляет реактивную телеметрию,
@@ -84,7 +78,6 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<number | null>(null);
   const reconnectDelay = useRef<number>(RECONNECT_MIN);
-  const manualClose = useRef<boolean>(false);
   const logId = useRef<number>(0);
   // Начало отсчёта для оси X графика, чтобы uPlot видел небольшие стабильные числа.
   const t0 = useRef<number>(Date.now());
@@ -97,9 +90,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
   // в ней указано, когда пройдёт следующая попытка (абсолютное время по часам).
   const attemptRef = useRef<number>(0);
   const liveId = useRef<number | null>(null);
-  // Таймер-ограничитель на попытку: срабатывает через CONNECT_TIMEOUT после старта
-  // подключения, если сокет не открылся, чтобы не зависать на заклинившем соединении.
-  const connectTimeout = useRef<number | null>(null);
+  const connectionTimeout = useRef<number | null>(null);
   // Наблюдатель (серверный журнал) хранится в ref, чтобы не пересоздавать connect().
   const observerRef = useRef<StandObserver | undefined>(observer);
   observerRef.current = observer;
@@ -139,6 +130,13 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
   // вызов setLive() начнёт новую строку.
   const commitLive = useCallback(() => {
     liveId.current = null;
+  }, []);
+
+  const clearConnectionTimeout = useCallback(() => {
+    if (connectionTimeout.current !== null) {
+      clearTimeout(connectionTimeout.current);
+      connectionTimeout.current = null;
+    }
   }, []);
 
   // Форматировать абсолютное время по часам как ЧЧ:ММ:СС для "следующая в …".
@@ -264,10 +262,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
       clearTimeout(reconnectTimer.current);
       reconnectTimer.current = null;
     }
-    if (connectTimeout.current !== null) {
-      clearTimeout(connectTimeout.current);
-      connectTimeout.current = null;
-    }
+    clearConnectionTimeout();
     if (wsRef.current) {
       // Отсоединить обработчики, чтобы асинхронный onclose старого сокета не
       // запустил логику повтора этой попытки (исключает дублирующее
@@ -281,46 +276,25 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
       }
       wsRef.current = null;
     }
-    manualClose.current = false;
-
     const url = wsUrl();
     const attempt = ++attemptRef.current;
+    setTelemetry(null);
     setStatus("reconnecting");
 
     // Статичная строка на всю попытку - без тиканья. Переиспользуется (setLive),
     // чтобы итог перезаписал эту же строку.
     setLive("sys", `Попытка ${attempt}: подключение к ${url}…`);
 
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(url);
-    } catch {
-      failAttempt();
-      return;
-    }
-    wsRef.current = ws;
-
-    const clearConnectTimeout = () => {
-      if (connectTimeout.current !== null) {
-        clearTimeout(connectTimeout.current);
-        connectTimeout.current = null;
-      }
-    };
-
-    // Единый путь неудачи для этой попытки: записать "не удалась + следующая в
-    // ЧЧ:ММ:СС" и запланировать повтор с задержкой. Идемпотентно на попытку.
-    let settled = false;
-    let openedAt = 0;
-    let gotFrame = false;
-    function failAttempt() {
-      if (settled) return;
-      settled = true;
-      clearConnectTimeout();
-      if (manualClose.current) return;
+    let retryScheduled = false;
+    function scheduleReconnect(reason: string) {
+      if (retryScheduled) return;
+      retryScheduled = true;
+      clearConnectionTimeout();
+      setTelemetry(null);
       setStatus("reconnecting");
       const delayMs = reconnectDelay.current;
       const nextAt = clockAt(Date.now() + delayMs);
-      setLive("sys", `Попытка ${attempt} не удалась. Следующая в ${nextAt}`);
+      setLive("sys", `${reason}. Следующая попытка в ${nextAt}`);
       commitLive();
       reconnectDelay.current = Math.min(delayMs * 1.7, RECONNECT_MAX);
       reconnectTimer.current = window.setTimeout(() => {
@@ -329,70 +303,78 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
       }, delayMs);
     }
 
-    // Защита: если сокет не открывается за отведённый бюджет, принудительно
-    // закрыть его и уйти на путь повтора, а не висеть на TCP-таймауте ОС.
-    connectTimeout.current = window.setTimeout(() => {
-      if (ws.readyState === WebSocket.CONNECTING) {
-        try {
-          ws.close();
-        } catch {
-          // игнорируется
-        }
-        failAttempt();
-      }
-    }, CONNECT_TIMEOUT);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      scheduleReconnect(`Попытка ${attempt}: не удалось открыть WebSocket`);
+      return;
+    }
+    wsRef.current = ws;
 
+    const armTimeout = (reason: string) => {
+      clearConnectionTimeout();
+      connectionTimeout.current = window.setTimeout(() => {
+        scheduleReconnect(reason);
+        ws.close();
+      }, CONNECTION_TIMEOUT);
+    };
+    armTimeout(`Попытка ${attempt}: истекло время открытия WebSocket`);
+
+    let opened = false;
+    let hasTelemetry = false;
     ws.onopen = () => {
-      settled = true;
-      openedAt = Date.now();
-      clearConnectTimeout();
-      reconnectDelay.current = RECONNECT_MIN;
-      setStatus("connected");
-      // Перезаписать строку попытки записью об успехе, затем начать заново.
-      setLive("state", `Подключено (попытка ${attempt})`);
-      commitLive();
-      attemptRef.current = 0;
+      if (retryScheduled) return;
+      opened = true;
+      // Шлюз может открыть WebSocket до подключения к стенду.
+      armTimeout("WebSocket открыт, но телеметрия от стенда не поступает");
     };
 
     ws.onmessage = (evt) => {
+      if (retryScheduled) return;
       let msg: unknown;
       try {
         msg = JSON.parse(evt.data as string);
       } catch {
         return;
       }
-      gotFrame = true;
       if (isEvent(msg)) {
         handleEvent(msg);
         observerRef.current?.onEvent(msg);
       } else if (isTelemetry(msg)) {
+        if (!hasTelemetry) {
+          hasTelemetry = true;
+          reconnectDelay.current = RECONNECT_MIN;
+          attemptRef.current = 0;
+          setStatus("connected");
+          setLive("state", `Подключено (попытка ${attempt})`);
+          commitLive();
+        }
+        armTimeout("Перестала поступать телеметрия от стенда");
         handleTelemetry(msg);
         observerRef.current?.onTelemetry(msg as unknown as { uptime_ms: number } & Record<string, unknown>);
       }
     };
 
-    ws.onclose = () => {
-      // Обнулять только СВОЙ сокет: закрытие старого не должно затирать ссылку на
-      // уже созданный новый (иначе следующий connect() его не закроет и живут два
-      // сокета - каждое событие приходит дважды).
-      if (wsRef.current === ws) wsRef.current = null;
-      if (openedAt && !gotFrame && Date.now() - openedAt < INSTANT_CLOSE_MS) {
-        pushLog(
-          "error",
-          "Стенд закрыл соединение сразу после подключения - вероятно, занято максимальное число подключений к стенду (4). Закройте лишние вкладки панели.",
-        );
+    ws.onclose = (event) => {
+      if (wsRef.current !== ws) return;
+      wsRef.current = null;
+      if (event.code === 1013) {
+        scheduleReconnect("Шлюз потерял связь со стендом");
+      } else if (hasTelemetry) {
+        scheduleReconnect("Соединение со стендом закрыто");
+      } else if (opened) {
+        scheduleReconnect("WebSocket закрылся до получения телеметрии");
+      } else {
+        scheduleReconnect(`Попытка ${attempt}: не удалось открыть WebSocket`);
       }
-      // Единый путь независимо от того, не открылся ли сокет или отвалился уже в
-      // рабочем состоянии: записать неудачную попытку + время следующей и
-      // запланировать повтор.
-      failAttempt();
     };
 
     ws.onerror = () => {
-      // Далее следует onclose, который через failAttempt() запускает повтор.
+      // Далее следует onclose, который запускает повтор.
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [host, handleEvent, handleTelemetry, setLive, commitLive, pushLog]);
+  }, [host, handleEvent, handleTelemetry, setLive, commitLive, clearConnectionTimeout]);
 
   // (Пере)подключаться при каждой смене host; очистка при размонтировании. Смена
   // host - это старт с чистого листа: сбросить счётчик попыток и живую строку.
@@ -402,15 +384,11 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
     liveId.current = null;
     connect();
     return () => {
-      manualClose.current = true;
       if (reconnectTimer.current !== null) {
         clearTimeout(reconnectTimer.current);
         reconnectTimer.current = null;
       }
-      if (connectTimeout.current !== null) {
-        clearTimeout(connectTimeout.current);
-        connectTimeout.current = null;
-      }
+      clearConnectionTimeout();
       if (wsRef.current) {
         const old = wsRef.current;
         // Снять обработчики до закрытия: асинхронный onclose старого сокета не
@@ -425,7 +403,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
       }
       setStatus("disconnected");
     };
-  }, [connect]);
+  }, [connect, clearConnectionTimeout]);
 
   const send = useCallback(
     (cmd: Command) => {

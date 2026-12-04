@@ -41,7 +41,12 @@ export default function App() {
   // Связь этой панели со стендом - в серверный журнал (диагностика «у кого не
   // подключалось»).
   const { reportConn, reportCmd, reportConfig } = coord;
-  const gate = access.canWrite ? coord.gate : { ...coord.gate, allowed: false, reason: "Нет разрешения на управление" };
+  let gate = coord.gate;
+  if (!access.canWrite) {
+    gate = { ...gate, allowed: false, reason: "Нет разрешения на управление" };
+  } else if (status !== "connected") {
+    gate = { ...gate, allowed: false, reason: "Нет связи со стендом" };
+  }
   const wasConnected = useRef(false);
   useEffect(() => {
     const connected = status === "connected";
@@ -106,7 +111,8 @@ export default function App() {
   // следующая калибровка снова потребует логин и пароль.
   const prevState = useRef(state);
   useEffect(() => {
-    if (prevState.current === "CALIBRATE" && state !== "CALIBRATE" && state !== null && calib.loggedIn) {
+    if (state === null) return;
+    if (prevState.current === "CALIBRATE" && state !== "CALIBRATE" && calib.loggedIn) {
       calib.logout();
     }
     prevState.current = state;
