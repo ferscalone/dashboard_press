@@ -61,9 +61,10 @@ const RECONNECT_MIN = 1000;
 const RECONNECT_MAX = 15000;
 // Ограничиваем ожидание открытия сокета и паузы между кадрами телеметрии.
 const CONNECTION_TIMEOUT = 6000;
-const HTTP_POLL_INTERVAL = 1000;
+const HTTP_POLL_INTERVAL = 800;
 const HTTP_REQUEST_TIMEOUT = 1500;
-const HTTP_SNAPSHOT_MAX_AGE = HTTP_POLL_INTERVAL + HTTP_REQUEST_TIMEOUT;
+const HTTP_SNAPSHOT_MAX_AGE = 2500;
+const WS_RECOVERY_FRAME_INTERVAL = 1500;
 // Скользящее окно графика. При ~5 Гц 600 точек ≈ 2 минуты истории.
 const HISTORY_MAX = 600;
 const LOG_MAX = 300;
@@ -184,6 +185,10 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
       setPollStatus(reason);
     };
 
+    const handleMissedSnapshot = () => {
+      if (performance.now() >= httpValidUntil.current) clearSnapshot("disconnected");
+    };
+
     async function poll() {
       if (stopped || wsHasTelemetry.current) return;
       const started = performance.now();
@@ -201,12 +206,12 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
           return;
         }
         if (!isTelemetrySnapshot(frame) || frame.uptime_ms === lastUptime) {
-          clearSnapshot("disconnected");
+          handleMissedSnapshot();
           return;
         }
         const remaining = HTTP_SNAPSHOT_MAX_AGE - (performance.now() - started);
         if (remaining <= 0) {
-          clearSnapshot("disconnected");
+          handleMissedSnapshot();
           return;
         }
         lastUptime = frame.uptime_ms;
@@ -217,11 +222,11 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
         clearTimeout(expireSnapshot);
         expireSnapshot = window.setTimeout(() => clearSnapshot("disconnected"), remaining);
       } catch {
-        if (!stopped && !wsHasTelemetry.current) clearSnapshot("disconnected");
+        if (!stopped && !wsHasTelemetry.current) handleMissedSnapshot();
       } finally {
         clearTimeout(deadline);
         if (!stopped && !wsHasTelemetry.current) {
-          nextPoll = window.setTimeout(poll, delay);
+          nextPoll = window.setTimeout(poll, Math.max(0, delay - (performance.now() - started)));
         }
       }
     }
@@ -401,6 +406,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
 
     let opened = false;
     let hasTelemetry = false;
+    let firstFrameAt: number | undefined;
     ws.onopen = () => {
       if (retryScheduled) return;
       opened = true;
@@ -421,8 +427,16 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
         observerRef.current?.onEvent(msg);
       } else if (isTelemetry(msg)) {
         if (!hasTelemetry) {
+          // Подтверждаем восстановление потока двумя кадрами. Одиночный кадр
+          // после обрыва не должен останавливать HTTP-опрос.
+          const now = performance.now();
+          if (firstFrameAt === undefined || now - firstFrameAt > WS_RECOVERY_FRAME_INTERVAL) {
+            firstFrameAt = now;
+            return;
+          }
           hasTelemetry = true;
           wsHasTelemetry.current = true;
+          httpValidUntil.current = 0;
           setPolling(false);
           setHttpTelemetry(null);
           setPollStatus(null);
