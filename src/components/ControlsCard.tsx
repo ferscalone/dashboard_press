@@ -19,6 +19,7 @@ interface Props {
   configDirty?: boolean;
   /** Право управления (канал). Без права кнопки заблокированы с пояснением, кто управляет. */
   gate: Gate;
+  calibrationGate: Gate;
   /** Открыть окно входа в режим калибровки нуля кулачков. */
   onCalibrate: () => void;
 }
@@ -77,7 +78,7 @@ const StopIcon = () => (
  * кнопки. RE-TARE зависит от телеметрии `tare_ok` (собственный вердикт защиты
  * прошивки), поэтому активируется только в логическом нуле.
  */
-export function ControlsCard({ state, onCommand, telemetry, configDirty, gate, onCalibrate }: Props) {
+export function ControlsCard({ state, onCommand, telemetry, configDirty, gate, calibrationGate, onCalibrate }: Props) {
   let seek = seekAvailability(state);
   const homing = gated(homingAvailability(state), gate);
   const tare = gated(tareAvailability(telemetry), gate);
@@ -97,7 +98,7 @@ export function ControlsCard({ state, onCommand, telemetry, configDirty, gate, o
   // Калибровка нуля кулачков. Вход - через окно логина/пароля; во время калибровки
   // строка превращается в кнопку STOP (остановить движение, без входа).
   const calibrating = state === "CALIBRATE";
-  const calib = gated(calibAvailability(telemetry), gate);
+  const calib = gated(calibAvailability(telemetry), calibrationGate);
   const calibStop = gated(
     {
       enabled: telemetry?.calib_busy === 1,
@@ -142,7 +143,7 @@ export function ControlsCard({ state, onCommand, telemetry, configDirty, gate, o
         ) : (
           <ControlRow
             avail={calib}
-            icon={locked ? <LockedIcon /> : <CalibIcon />}
+            icon={calibrationGate.allowed ? <CalibIcon /> : <LockedIcon />}
             secondary
             onClick={() => calib.enabled && onCalibrate()}
             readyText={

@@ -207,13 +207,11 @@ export function CalibrationCard({ telemetry, calib, gate, onOpenLogin, onStop, o
  * мимо окна закрывают его.
  */
 export function CalibLoginDialog({
-  calib,
   onClose,
-  onSuccess,
+  onLogin,
 }: {
-  calib: UseCalib;
   onClose: () => void;
-  onSuccess: (user: string) => void;
+  onLogin: (user: string, password: string) => Promise<string | null>;
 }) {
   const [user, setUser] = useState("");
   const [pass, setPass] = useState("");
@@ -221,28 +219,25 @@ export function CalibLoginDialog({
   const [pending, setPending] = useState(false);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !pending && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, pending]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!user.trim() || !pass || pending) return;
     setPending(true);
     setError(null);
-    const r = await calib.login(user.trim(), pass);
-    setPending(false);
-    if (r.ok) {
-      setPass("");
-      onSuccess(user.trim());
-    } else {
-      setError(r.error ?? "Ошибка входа");
+    try {
+      setError(await onLogin(user.trim(), pass));
+    } finally {
+      setPending(false);
     }
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !pending && onClose()}>
       <form
         className="modal card calib-modal"
         role="dialog"
@@ -252,13 +247,12 @@ export function CalibLoginDialog({
       >
         <div className="title">
           <h2>Калибровка нуля кулачков</h2>
-          <button type="button" className="chip" onClick={onClose}>
+          <button type="button" className="chip" disabled={pending} onClick={onClose}>
             Закрыть
           </button>
         </div>
         <p>
-          Режим калибровки доступен только после входа. После входа кулачки <b>стоят</b> -
-          вращение начнётся только по вашей команде.
+          Введите логин и пароль калибровки пресса. Кулачки начнут двигаться только по вашей команде.
         </p>
         <div className="field">
           <label htmlFor="calib-user">Логин</label>
@@ -282,9 +276,9 @@ export function CalibLoginDialog({
             onChange={(e) => setPass(e.target.value)}
           />
         </div>
-        {error && <div className="warn-line">⚠ {error}</div>}
+        {error && <div className="warn-line" role="alert">⚠ {error}</div>}
         <button type="submit" className="btn-apply" disabled={pending || !user.trim() || !pass}>
-          {pending ? "Проверка…" : "Войти"}
+          {pending ? "Вход…" : "Войти в режим калибровки"}
         </button>
       </form>
     </div>

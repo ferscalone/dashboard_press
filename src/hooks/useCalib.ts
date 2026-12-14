@@ -29,8 +29,12 @@ export interface UseCalib {
 }
 
 const ERRORS: Record<string, string> = {
-  "bad credentials": "Неверный логин или пароль",
-  unauthorized: "Сессия входа истекла - войдите снова",
+  "bad credentials": "Неверный логин или пароль калибровки пресса",
+  unauthorized: "Сессия калибровки истекла. Войдите снова",
+  login_required: "Сессия TMVOS истекла. Войдите в TMVOS снова",
+  forbidden: "Нет разрешения TMVOS на калибровку",
+  invalid_origin: "Откройте панель по основному адресу шлюза TMVOS",
+  installation_unavailable: "Шлюз TMVOS не получил ответ от пресса",
   "queue full": "Стенд занят, повторите",
   "bad dir": "Неверное направление",
   "bad deg": "Неверный угол",

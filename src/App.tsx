@@ -90,23 +90,51 @@ export default function App() {
     host,
     useCallback((text: string, isError?: boolean) => note(isError ? "error" : "cmd", text), [note]),
   );
+  const calibrationGate = access.has("configuration")
+    ? gate
+    : { ...gate, allowed: false, reason: "Нет разрешения TMVOS на калибровку" };
   const [loginOpen, setLoginOpen] = useState(false);
+  const calibrationAccess = useRef({ gate: calibrationGate, state });
+  calibrationAccess.current = { gate: calibrationGate, state };
   // Окно входа не переживает потерю права управления.
   useEffect(() => {
-    if (!gate.allowed || !access.has("configuration")) setLoginOpen(false);
-  }, [gate.allowed, access.has]);
-  const onLoginSuccess = useCallback(
-    (user: string) => {
-      setLoginOpen(false);
-      reportCmd(`калибровка: вход (${user})`);
-      // Из покоя или аварии - сразу войти в режим; если стенд уже в CALIBRATE
-      // (например, после перезагрузки страницы), сессия просто подхватывает его.
-      if ((state === "IDLE" || state === "ERROR") && window.confirm("Войти в режим калибровки стенда?")) {
-        void calib.act("enter");
+    if (!calibrationGate.allowed) setLoginOpen(false);
+  }, [calibrationGate.allowed]);
+
+  const openCalibration = () => {
+    if (calibrationGate.allowed) setLoginOpen(true);
+  };
+  const calibrationBlockReason = () => {
+    const current = calibrationAccess.current;
+    if (!current.gate.allowed) return current.gate.reason;
+    if (current.state !== "IDLE" && current.state !== "ERROR" && current.state !== "CALIBRATE") {
+      return "Вход в калибровку доступен в ожидании или при аварии";
+    }
+    return null;
+  };
+  const submitCalibration = async (user: string, password: string): Promise<string | null> => {
+    const blocked = calibrationBlockReason();
+    if (blocked) return blocked;
+    const login = await calib.login(user, password);
+    if (!login.ok) return login.error ?? "Ошибка входа в калибровку";
+
+    // Пока проверялся пароль, могли измениться владелец канала и состояние стенда.
+    const changed = calibrationBlockReason();
+    if (changed) {
+      calib.logout();
+      return changed;
+    }
+    if (calibrationAccess.current.state !== "CALIBRATE") {
+      const entry = await calib.act("enter");
+      if (!entry.ok) {
+        calib.logout();
+        return entry.error ?? "Стенд отклонил вход в калибровку";
       }
-    },
-    [state, calib, reportCmd],
-  );
+    }
+    reportCmd(`калибровка: вход (${user})`);
+    setLoginOpen(false);
+    return null;
+  };
   // Выход из режима калибровки (сохранение, отмена, бездействие) завершает сессию:
   // следующая калибровка снова потребует логин и пароль.
   const prevState = useRef(state);
@@ -140,8 +168,8 @@ export default function App() {
           <CalibrationCard
             telemetry={telemetry}
             calib={calib}
-            gate={access.has("configuration") ? gate : { ...gate, allowed: false, reason: "Нет разрешения на калибровку" }}
-            onOpenLogin={() => access.has("configuration") && setLoginOpen(true)}
+            gate={calibrationGate}
+            onOpenLogin={openCalibration}
             onStop={() => guardedSend("stop")}
             onReport={reportCmd}
           />
@@ -153,7 +181,8 @@ export default function App() {
           telemetry={telemetry}
           configDirty={configDirty}
           gate={gate}
-          onCalibrate={() => access.has("configuration") && setLoginOpen(true)}
+          calibrationGate={calibrationGate}
+          onCalibrate={openCalibration}
         />
         {/* key={host}: перемонтирование при смене стенда, чтобы карточка конфигурации
             заново взяла начальные значения из телеметрии нового стенда, а не держала
@@ -182,7 +211,7 @@ export default function App() {
 
       {archiveOpen && <LogArchive onClose={() => setArchiveOpen(false)} />}
       {loginOpen && (
-        <CalibLoginDialog calib={calib} onClose={() => setLoginOpen(false)} onSuccess={onLoginSuccess} />
+        <CalibLoginDialog onClose={() => setLoginOpen(false)} onLogin={submitCalibration} />
       )}
       <Toasts toasts={coord.toasts} onDismiss={coord.dismissToast} />
     </div>
