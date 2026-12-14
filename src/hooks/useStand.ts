@@ -61,6 +61,7 @@ const RECONNECT_MIN = 1000;
 const RECONNECT_MAX = 15000;
 // Ограничиваем ожидание открытия сокета и паузы между кадрами телеметрии.
 const CONNECTION_TIMEOUT = 6000;
+const INITIAL_TELEMETRY_WAIT = 1000;
 const HTTP_POLL_INTERVAL = 800;
 const HTTP_REQUEST_TIMEOUT = 1500;
 const HTTP_SNAPSHOT_MAX_AGE = 2500;
@@ -86,6 +87,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
 
   const wsRef = useRef<WebSocket | null>(null);
   const wsHasTelemetry = useRef(false);
+  const confirmRecovery = useRef(false);
   const httpValidUntil = useRef(0);
   const reconnectTimer = useRef<number | null>(null);
   const reconnectDelay = useRef<number>(RECONNECT_MIN);
@@ -169,6 +171,16 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
         : next;
     });
   }, []);
+
+  useEffect(() => {
+    if (wsStatus !== "reconnecting" || polling) return;
+    const timer = window.setTimeout(() => {
+      if (wsHasTelemetry.current) return;
+      confirmRecovery.current = true;
+      setPolling(true);
+    }, INITIAL_TELEMETRY_WAIT);
+    return () => clearTimeout(timer);
+  }, [wsStatus, polling]);
 
   useEffect(() => {
     if (!polling) return;
@@ -372,6 +384,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
       retryScheduled = true;
       clearConnectionTimeout();
       wsHasTelemetry.current = false;
+      confirmRecovery.current = true;
       setWsTelemetry(null);
       setWsStatus("reconnecting");
       setPolling(true);
@@ -430,12 +443,13 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
           // Подтверждаем восстановление потока двумя кадрами. Одиночный кадр
           // после обрыва не должен останавливать HTTP-опрос.
           const now = performance.now();
-          if (firstFrameAt === undefined || now - firstFrameAt > WS_RECOVERY_FRAME_INTERVAL) {
+          if (confirmRecovery.current && (firstFrameAt === undefined || now - firstFrameAt > WS_RECOVERY_FRAME_INTERVAL)) {
             firstFrameAt = now;
             return;
           }
           hasTelemetry = true;
           wsHasTelemetry.current = true;
+          confirmRecovery.current = false;
           httpValidUntil.current = 0;
           setPolling(false);
           setHttpTelemetry(null);
@@ -499,6 +513,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
         wsRef.current = null;
       }
       wsHasTelemetry.current = false;
+      confirmRecovery.current = false;
       setPolling(false);
       setHttpTelemetry(null);
       setPollStatus(null);
