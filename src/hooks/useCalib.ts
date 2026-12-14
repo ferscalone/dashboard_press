@@ -40,7 +40,11 @@ const ERRORS: Record<string, string> = {
   "bad deg": "Неверный угол",
 };
 
-export function useCalib(host: string, onLog: (text: string, isError?: boolean) => void): UseCalib {
+export function useCalib(
+  host: string,
+  onLog: (text: string, isError?: boolean) => void,
+  hasFreshTelemetry: () => boolean,
+): UseCalib {
   const [token, setTokenState] = useState<string | null>(null);
   const [user, setUser] = useState<string | null>(null);
   // Токен дублируется в ref: команда сразу после входа (enter) должна видеть новый
@@ -104,6 +108,7 @@ export function useCalib(host: string, onLog: (text: string, isError?: boolean) 
     async (action: CalibAction, params?: { dir?: CalibDir; deg?: number }): Promise<CalibResult> => {
       const token = tokenRef.current;
       if (!token) return { ok: false, status: 401, error: ERRORS.unauthorized };
+      if (!hasFreshTelemetry()) return { ok: false, status: 0, error: "Нет связи со стендом" };
       const fields: Record<string, string> = { action, token };
       if (params?.dir) fields.dir = params.dir;
       if (params?.deg !== undefined) fields.deg = String(params.deg);
@@ -124,7 +129,7 @@ export function useCalib(host: string, onLog: (text: string, isError?: boolean) 
         return { ok: false, status: 0, error };
       }
     },
-    [post, onLog, setToken],
+    [post, onLog, setToken, hasFreshTelemetry],
   );
 
   const logout = useCallback(() => {

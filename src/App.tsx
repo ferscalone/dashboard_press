@@ -28,7 +28,7 @@ export default function App() {
   // попадают в экранный журнал через noteRef - useStand создаётся ниже.
   const noteRef = useRef<(kind: LogEntry["kind"], text: string) => void>(() => {});
   const coord = useCoordinator(host, (kind, text) => noteRef.current(kind, text), access.login, access.coordinator);
-  const { status, telemetry, history, log, send, sendConfig, note } = useStand(host);
+  const { status, telemetry, hasFreshTelemetry, history, log, send, sendConfig, note } = useStand(host);
   noteRef.current = note;
 
   // Истинно, пока карточка target/range держит правки, ещё не применённые к стенду.
@@ -41,20 +41,24 @@ export default function App() {
   // Связь этой панели со стендом - в серверный журнал (диагностика «у кого не
   // подключалось»).
   const { reportConn, reportCmd, reportConfig } = coord;
+  const connected = status === "connected" || status === "http";
   let gate = coord.gate;
   if (!access.canWrite) {
     gate = { ...gate, allowed: false, reason: "Нет разрешения на управление" };
-  } else if (status !== "connected") {
+  } else if (status === "forbidden") {
+    gate = { ...gate, allowed: false, reason: "Нет разрешения TMVOS на просмотр телеметрии" };
+  } else if (status === "unauthorized") {
+    gate = { ...gate, allowed: false, reason: "Сессия TMVOS истекла" };
+  } else if (!connected) {
     gate = { ...gate, allowed: false, reason: "Нет связи со стендом" };
   }
   const wasConnected = useRef(false);
   useEffect(() => {
-    const connected = status === "connected";
     if (connected !== wasConnected.current) {
       wasConnected.current = connected;
       reportConn(connected);
     }
-  }, [status, reportConn]);
+  }, [connected, reportConn]);
 
   // Команды и параметры уходят на стенд только от владельца канала; каждое
   // действие пишется в серверный журнал и продлевает владение.
@@ -62,15 +66,17 @@ export default function App() {
     (cmd: Command) => {
       if (!gate.allowed || !access.canCommand(cmd)) return;
       if (cmd !== "stop" && !window.confirm("Отправить команду «" + cmd + "»?")) return;
+      if (!hasFreshTelemetry()) return;
       send(cmd);
       reportCmd(`команда ${cmd.toUpperCase()}`);
     },
-    [gate.allowed, access.canCommand, send, reportCmd],
+    [gate.allowed, access.canCommand, hasFreshTelemetry, send, reportCmd],
   );
 
   const guardedConfig = useCallback(
     async (target: number, min: number, max: number) => {
       if (!gate.allowed || !access.has("parameters") || !window.confirm("Применить параметры стенда?")) return null;
+      if (!hasFreshTelemetry()) return null;
       const res = await sendConfig(target, min, max);
       reportConfig(
         !!res?.applied,
@@ -80,7 +86,7 @@ export default function App() {
       );
       return res;
     },
-    [gate.allowed, access.has, sendConfig, reportConfig],
+    [gate.allowed, access.has, hasFreshTelemetry, sendConfig, reportConfig],
   );
 
   const state = telemetry?.state ?? null;
@@ -89,6 +95,7 @@ export default function App() {
   const calib = useCalib(
     host,
     useCallback((text: string, isError?: boolean) => note(isError ? "error" : "cmd", text), [note]),
+    hasFreshTelemetry,
   );
   const calibrationGate = access.has("configuration")
     ? gate
@@ -107,6 +114,7 @@ export default function App() {
   const calibrationBlockReason = () => {
     const current = calibrationAccess.current;
     if (!current.gate.allowed) return current.gate.reason;
+    if (!hasFreshTelemetry()) return "Нет связи со стендом";
     if (current.state !== "IDLE" && current.state !== "ERROR" && current.state !== "CALIBRATE") {
       return "Вход в калибровку доступен в ожидании или при аварии";
     }

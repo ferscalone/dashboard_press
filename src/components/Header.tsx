@@ -3,8 +3,11 @@ import type { Theme } from "../hooks/useTheme";
 
 const STATUS_TEXT: Record<ConnStatus, string> = {
   connected: "Подключено",
+  http: "Телеметрия по HTTP",
   reconnecting: "Подключение…",
   disconnected: "Нет связи",
+  forbidden: "Нет доступа к телеметрии",
+  unauthorized: "Сессия TMVOS истекла",
 };
 
 interface Props {

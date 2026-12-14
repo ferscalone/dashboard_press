@@ -5,15 +5,8 @@
 // переименовывать их.
 
 /** Машина состояний прошивки (SystemState.h). */
-export type StandState =
-  | "BOOT"
-  | "HOMING"
-  | "IDLE"
-  | "SEEK_LOAD"
-  | "HOLD_LOAD"
-  | "RETURN_HOME"
-  | "CALIBRATE"
-  | "ERROR";
+const standStates = ["BOOT", "HOMING", "IDLE", "SEEK_LOAD", "HOLD_LOAD", "RETURN_HOME", "CALIBRATE", "ERROR"] as const;
+export type StandState = (typeof standStates)[number];
 
 /** Периодический кадр телеметрии (~5 Гц по WS; также GET /v1/status). */
 export interface Telemetry {
@@ -68,8 +61,8 @@ export interface ConfigApplyResponse {
 // Команды калибровки идут не сюда, а через POST /v1/calib с токеном входа (useCalib).
 export type Command = "seek" | "home" | "stop" | "tare";
 
-/** Жизненный цикл WebSocket-соединения для индикатора в шапке. */
-export type ConnStatus = "connected" | "reconnecting" | "disconnected";
+/** Источник телеметрии или причина её отсутствия. */
+export type ConnStatus = "connected" | "http" | "reconnecting" | "disconnected" | "forbidden" | "unauthorized";
 
 /** Одна выборочная точка для графика усилия по времени. */
 export interface ForcePoint {
@@ -84,6 +77,14 @@ export function isTelemetry(m: unknown): m is Telemetry {
     "state" in m &&
     "load_kg" in m
   );
+}
+
+export function isTelemetrySnapshot(m: unknown): m is Telemetry {
+  if (!isTelemetry(m) || !standStates.includes(m.state)) return false;
+  return [
+    m.load_kg, m.target_kg, m.range_min_kg, m.range_max_kg, m.load_raw, m.load_ready,
+    m.uptime_ms, m.encoder_abs_deg, m.encoder_rel_deg, m.encoder_fault,
+  ].every(Number.isFinite);
 }
 
 export function isEvent(m: unknown): m is StandEvent {

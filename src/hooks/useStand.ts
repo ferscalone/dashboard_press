@@ -3,6 +3,7 @@ import { httpBase, wsUrl } from "../config";
 import {
   isEvent,
   isTelemetry,
+  isTelemetrySnapshot,
   type Command,
   type ConfigApplyResponse,
   type ConnStatus,
@@ -42,6 +43,7 @@ const TARE_REJECT_REASON: Record<string, string> = {
 export interface UseStand {
   status: ConnStatus;
   telemetry: Telemetry | null;
+  hasFreshTelemetry: () => boolean;
   /** Скользящая история усилия для графика (от старых к новым). */
   history: ForcePoint[];
   log: LogEntry[];
@@ -59,6 +61,9 @@ const RECONNECT_MIN = 1000;
 const RECONNECT_MAX = 15000;
 // Ограничиваем ожидание открытия сокета и паузы между кадрами телеметрии.
 const CONNECTION_TIMEOUT = 6000;
+const HTTP_POLL_INTERVAL = 1000;
+const HTTP_REQUEST_TIMEOUT = 1500;
+const HTTP_SNAPSHOT_MAX_AGE = HTTP_POLL_INTERVAL + HTTP_REQUEST_TIMEOUT;
 // Скользящее окно графика. При ~5 Гц 600 точек ≈ 2 минуты истории.
 const HISTORY_MAX = 600;
 const LOG_MAX = 300;
@@ -70,12 +75,17 @@ const LOG_MAX = 300;
  * и переподключается заново.
  */
 export function useStand(host: string, observer?: StandObserver): UseStand {
-  const [status, setStatus] = useState<ConnStatus>("disconnected");
-  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
+  const [wsStatus, setWsStatus] = useState<"connected" | "reconnecting" | "disconnected">("disconnected");
+  const [wsTelemetry, setWsTelemetry] = useState<Telemetry | null>(null);
+  const [pollStatus, setPollStatus] = useState<"disconnected" | "forbidden" | "unauthorized" | null>(null);
+  const [httpTelemetry, setHttpTelemetry] = useState<Telemetry | null>(null);
+  const [polling, setPolling] = useState(false);
   const [history, setHistory] = useState<ForcePoint[]>([]);
   const [log, setLog] = useState<LogEntry[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const wsHasTelemetry = useRef(false);
+  const httpValidUntil = useRef(0);
   const reconnectTimer = useRef<number | null>(null);
   const reconnectDelay = useRef<number>(RECONNECT_MIN);
   const logId = useRef<number>(0);
@@ -146,8 +156,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
     return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
   };
 
-  const handleTelemetry = useCallback((t: Telemetry) => {
-    setTelemetry(t);
+  const appendHistory = useCallback((t: Telemetry) => {
     setHistory((prev) => {
       const point: ForcePoint = {
         t: (Date.now() - t0.current) / 1000,
@@ -159,6 +168,73 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
         : next;
     });
   }, []);
+
+  useEffect(() => {
+    if (!polling) return;
+    let stopped = false;
+    let request: AbortController | undefined;
+    let nextPoll: number | undefined;
+    let expireSnapshot: number | undefined;
+    let lastUptime: number | undefined;
+
+    const clearSnapshot = (reason: "disconnected" | "forbidden" | "unauthorized") => {
+      clearTimeout(expireSnapshot);
+      httpValidUntil.current = 0;
+      setHttpTelemetry(null);
+      setPollStatus(reason);
+    };
+
+    async function poll() {
+      if (stopped || wsHasTelemetry.current) return;
+      const started = performance.now();
+      const controller = new AbortController();
+      request = controller;
+      const deadline = window.setTimeout(() => controller.abort(), HTTP_REQUEST_TIMEOUT);
+      let delay = HTTP_POLL_INTERVAL;
+      try {
+        const response = await fetch(`${httpBase()}/v1/status`, { cache: "no-store", signal: controller.signal });
+        const frame: unknown = response.ok ? await response.json() : null;
+        if (stopped || wsHasTelemetry.current) return;
+        if (response.status === 401 || response.status === 403) {
+          clearSnapshot(response.status === 401 ? "unauthorized" : "forbidden");
+          delay = 5000;
+          return;
+        }
+        if (!isTelemetrySnapshot(frame) || frame.uptime_ms === lastUptime) {
+          clearSnapshot("disconnected");
+          return;
+        }
+        const remaining = HTTP_SNAPSHOT_MAX_AGE - (performance.now() - started);
+        if (remaining <= 0) {
+          clearSnapshot("disconnected");
+          return;
+        }
+        lastUptime = frame.uptime_ms;
+        httpValidUntil.current = started + HTTP_SNAPSHOT_MAX_AGE;
+        setHttpTelemetry(frame);
+        setPollStatus(null);
+        appendHistory(frame);
+        clearTimeout(expireSnapshot);
+        expireSnapshot = window.setTimeout(() => clearSnapshot("disconnected"), remaining);
+      } catch {
+        if (!stopped && !wsHasTelemetry.current) clearSnapshot("disconnected");
+      } finally {
+        clearTimeout(deadline);
+        if (!stopped && !wsHasTelemetry.current) {
+          nextPoll = window.setTimeout(poll, delay);
+        }
+      }
+    }
+
+    void poll();
+    return () => {
+      stopped = true;
+      request?.abort();
+      clearTimeout(nextPoll);
+      clearTimeout(expireSnapshot);
+      httpValidUntil.current = 0;
+    };
+  }, [polling, host, appendHistory]);
 
   const handleEvent = useCallback(
     (ev: StandEvent) => {
@@ -278,8 +354,8 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
     }
     const url = wsUrl();
     const attempt = ++attemptRef.current;
-    setTelemetry(null);
-    setStatus("reconnecting");
+    setWsTelemetry(null);
+    setWsStatus("reconnecting");
 
     // Статичная строка на всю попытку - без тиканья. Переиспользуется (setLive),
     // чтобы итог перезаписал эту же строку.
@@ -290,8 +366,10 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
       if (retryScheduled) return;
       retryScheduled = true;
       clearConnectionTimeout();
-      setTelemetry(null);
-      setStatus("reconnecting");
+      wsHasTelemetry.current = false;
+      setWsTelemetry(null);
+      setWsStatus("reconnecting");
+      setPolling(true);
       const delayMs = reconnectDelay.current;
       const nextAt = clockAt(Date.now() + delayMs);
       setLive("sys", `${reason}. Следующая попытка в ${nextAt}`);
@@ -344,14 +422,19 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
       } else if (isTelemetry(msg)) {
         if (!hasTelemetry) {
           hasTelemetry = true;
+          wsHasTelemetry.current = true;
+          setPolling(false);
+          setHttpTelemetry(null);
+          setPollStatus(null);
           reconnectDelay.current = RECONNECT_MIN;
           attemptRef.current = 0;
-          setStatus("connected");
+          setWsStatus("connected");
           setLive("state", `Подключено (попытка ${attempt})`);
           commitLive();
         }
         armTimeout("Перестала поступать телеметрия от стенда");
-        handleTelemetry(msg);
+        setWsTelemetry(msg);
+        appendHistory(msg);
         observerRef.current?.onTelemetry(msg as unknown as { uptime_ms: number } & Record<string, unknown>);
       }
     };
@@ -374,7 +457,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
       // Далее следует onclose, который запускает повтор.
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [host, handleEvent, handleTelemetry, setLive, commitLive, clearConnectionTimeout]);
+  }, [host, handleEvent, appendHistory, setLive, commitLive, clearConnectionTimeout]);
 
   // (Пере)подключаться при каждой смене host; очистка при размонтировании. Смена
   // host - это старт с чистого листа: сбросить счётчик попыток и живую строку.
@@ -401,7 +484,11 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
         }
         wsRef.current = null;
       }
-      setStatus("disconnected");
+      wsHasTelemetry.current = false;
+      setPolling(false);
+      setHttpTelemetry(null);
+      setPollStatus(null);
+      setWsStatus("disconnected");
     };
   }, [connect, clearConnectionTimeout]);
 
@@ -457,14 +544,22 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
   );
 
   const reconnect = useCallback(() => {
+    wsHasTelemetry.current = false;
     reconnectDelay.current = RECONNECT_MIN;
     attemptRef.current = 0;
     commitLive(); // начать новую живую строку для новой попытки
     connect();
   }, [connect, commitLive]);
 
+  const telemetry = wsTelemetry ?? httpTelemetry;
+  const status: ConnStatus = wsStatus === "connected" ? wsStatus : httpTelemetry ? "http" : pollStatus ?? wsStatus;
+  const hasFreshTelemetry = useCallback(
+    () => wsHasTelemetry.current || performance.now() < httpValidUntil.current,
+    [],
+  );
+
   return useMemo(
-    () => ({ status, telemetry, history, log, send, sendConfig, reconnect, note: pushLog }),
-    [status, telemetry, history, log, send, sendConfig, reconnect, pushLog],
+    () => ({ status, telemetry, hasFreshTelemetry, history, log, send, sendConfig, reconnect, note: pushLog }),
+    [status, telemetry, hasFreshTelemetry, history, log, send, sendConfig, reconnect, pushLog],
   );
 }

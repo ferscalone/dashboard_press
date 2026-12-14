@@ -202,7 +202,12 @@ body {
   background: var(--warn);
   animation: pulse 1.1s ease-in-out infinite;
 }
-.conn.disconnected .dot {
+.conn.http .dot {
+  background: var(--warn);
+}
+.conn.disconnected .dot,
+.conn.forbidden .dot,
+.conn.unauthorized .dot {
   background: var(--danger);
 }
 @keyframes pulse {
